@@ -3480,6 +3480,9 @@ static int init_pdlua_environment(lua_State* L, const char* datadir)
 
 #if LUA_USE_JIT
     preload_compat53(L);
+
+    // Reserve all machine code memory at once, growing it can fail and flush all compiled code (iOS has no jit.opt)
+    (void)luaL_dostring(L, "if jit.opt then jit.opt.start('sizemcode=2048', 'maxmcode=2048') end");
 #endif
 
     snprintf(pd_lua_path, PATH_MAX+8, "%s/pd.lua", datadir);
