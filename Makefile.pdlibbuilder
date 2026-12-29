@@ -1176,7 +1176,7 @@ install-datafiles: all
 install-datadirs: all
 	$(foreach v, $(datadirs), $(INSTALL_DIR) "$(installpath)/$v";)
 	$(foreach v, $(datadirs), \
-        $(INSTALL_DATA) $(wildcard $v/*) "$(installpath)/$v";)
+        $(INSTALL_DATA) $(filter-out $(datadirs), $(wildcard $v/*)) "$(installpath)/$v";)
 	$(info ++++ info: data directories of lib $(lib.name) installed \
         from $(CURDIR) to $(installpath))
 
@@ -1362,4 +1362,3 @@ coffee:
 
 # for syntax highlighting in vim and github
 # vim: set filetype=make:
-

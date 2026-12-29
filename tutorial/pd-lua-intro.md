@@ -33,14 +33,15 @@ With vanilla Pd, you can install the pdlua package from Deken. There's also an o
 If all is well, you should see a message like the following in the Pd console (note that for vanilla Pd you'll have to switch the log level to 2 or more to see that message):
 
 ~~~
-pdlua 0.12.4 (GPL) 2008 Claude Heiland-Allen, 2014 Martin Peach et al.
-pdlua: compiled for pd-0.55 on Aug 24 2024 00:51:01
-Using lua version 5.4
+pdlua 0.12.23 (GPL) 2008 Claude Heiland-Allen, 2014 Martin Peach et al.
+pdlua: compiled for pd-0.57 on Dec  8 2026 16:21:57
+Using lua version 5.5
+Using luajit with lua version 5.1
 ~~~
 
-This will also tell you the Lua version that Pd-Lua is using, so that you can install a matching version of the stand-alone Lua interpreter if needed. Lua should be readily available from your package repositories on Linux, and for Mac and Windows you can find binaries on the Lua website. In the following we generally assume that you're using Lua 5.3 or later (using Lua versions older than 5.3 is not recommended).
+This also tells you which Lua versions Pd-Lua is using, so that you can install a matching version of the stand-alone Lua interpreter if needed. Pd-Lua has both Lua and [LuaJIT](#luajit) built in, so you don't need to install a Lua library yourself. In the following we generally assume Lua 5.3 or later.
 
-If all is not well and you do *not* see that message, then most likely Pd-Lua refused to load because the Lua library is missing. This shouldn't happen if you installed Pd-Lua from a binary package, but if it does then you may have to manually install the right version of the Lua library to make Pd-Lua work. Make sure that you install the package with the Lua *library* in it; on Debian, Ubuntu and their derivatives this will be something like liblua5.4-0.
+If you don't see that message, check that `pdlua` is in Pd's startup libraries. Some libraries ship their own (often older) copy of Pd-Lua, so put `pdlua` before them in the startup list.
 
 ## A basic example
 
@@ -166,7 +167,7 @@ Much shorter, and easy to remember. Shortcuts for the other kinds of objects wil
 
 ## Where your Lua files go
 
-As already mentioned, the externals (.pd_lua files) themselves can go either into the directory of the patch using the external, or into any other directory on Pd's search path (on Linux, this generally includes, ~/.pd-externals, or  ~/.pd-l2ork-externals when running pd-l2ork or purr-data).
+As already mentioned, the externals (.pd_lua files) themselves can go either into the directory of the patch using the external, or into any other directory on Pd's search path (on Linux, this generally includes ~/.pd-externals, or  ~/.pd-l2ork-externals when running pd-l2ork or purr-data).
 
 The Lua loader temporarily sets up Lua's `package.path` so that it includes the directory with the external, so you can put any Lua modules (.lua files) required by the external into that directory.
 
@@ -183,6 +184,15 @@ export LUA_PATH=~/lua/'?.lua;;'
 ~~~
 
 Note that `?` is a placeholder for the module name, the semicolon `;` can be used to separate different locations, and a double semicolon `;;` adds Lua's standard search path (make sure that you quote those special characters so that the shell doesn't try to interpret them). You should *always* include the double semicolon somewhere, otherwise the Lua interpreter won't be able to find its standard library modules any more. Also note that you may want to place the `;;` in front of the path instead, if the standard locations are to be searched before your custom ones.
+
+## LuaJIT
+
+Pd-Lua also includes [LuaJIT](https://luajit.org/), a just-in-time compiler which runs Lua code a lot faster, and whose [FFI library](https://luajit.org/ext_ffi.html) lets you call C functions, including Pd's own API, directly from Lua. To run an object with LuaJIT, simply give its script the extension `.pd_luajit` instead of `.pd_lua`. Everything else in this tutorial works the same way, and the `pdluajit` object is the LuaJIT counterpart of the [pdlua](#pdlua) object. There are a few differences to keep in mind, though:
+
+- LuaJIT implements Lua 5.1, plus a compatibility layer for some of the library functions of Lua 5.2 and 5.3. Newer syntax, such as the integer division operator `//` or the bitwise operators, isn't available; use LuaJIT's `bit` module instead.
+- .pd_lua and .pd_luajit objects run in separate interpreters, so they don't share global variables.
+
+The luajit.pd patch in the examples compares the speed of both interpreters and shows LuaJIT's FFI in action.
 
 ## Creation arguments
 
@@ -791,7 +801,7 @@ The obligatory test patch:
 
 ### Expanding dollar symbols
 
-Some more in-depth information about dollar symbols and their use in Lua is in order. Specifically, we will discuss two new Pd-Lua object methods, `canvas_realizedollar()` (available since Pd-Lua 0.12.17) and  `set_args()` (available since 0.12.0) which help you manage your receiver and sender symbols. A third related method is `get_args()`, available since 0.12.18, which we also mention in passing for the sake of the completeness, but will not use in our example. These helper methods are technically part of Pd-Lua's graphics API (see [Graphics](#graphics) below) since they are often used in conjunction with graphical objects. But they work just as well with ordinary (non-graphical) Lua objects and come in handy here, that's why we introduce them now:
+Some more in-depth information about dollar symbols and their use in Lua is in order. Specifically, we will discuss two new Pd-Lua object methods, `canvas_realizedollar()` (available since Pd-Lua 0.12.17) and  `set_args()` (available since 0.12.0) which help you manage your receiver and sender symbols. A third related method is `get_args()`, available since 0.12.18, which we also mention in passing for the sake of the completeness, but will not use in our example. These helper methods are often used in conjunction with graphical objects (see [Graphics](#graphics) below), but they work just as well with ordinary (non-graphical) Lua objects and come in handy here, that's why we introduce them now:
 
 - `self:canvas_realizedollar(symbol)`: Expands "$" symbols in the `symbol` string argument and returns the resulting string.
 - `self:set_args(atoms)`: Sets the given list `atoms` of numbers and strings as the object's creation arguments, and updates the display of the object on the canvas accordingly.
@@ -836,6 +846,49 @@ And here's a test patch from the tutorial examples which shows this object in ac
 ![Dollar symbol example](19-dollar-symbols.png)
 
 Try clicking on the `sender` messages in the patch and watch the symbol argument of the object change accordingly. Clicking the bang object labeled "click me" will then send the bang message to one of the two toggles on the right, depending on the `sender` message you clicked.
+
+## Working with a canvas
+
+Every Pd-Lua object lives in a *canvas*, i.e., the patch, subpatch or abstraction that contains it. Calling `self:canvas()` gives you a handle for that canvas, which you can ask for information about the patch, such as its creation arguments, its directory, or its DSP settings.
+
+~~~lua
+local c = self:canvas()
+c:args()                  -- patch creation arguments, inherited by ordinary subpatches
+c:directory()             -- patch directory
+c:name()                  -- canvas name, e.g. "synth" for [pd synth]
+c:realize_dollar("$0-x")  -- expand dollar symbols in this patch
+c:parent()                -- enclosing canvas, or nil at the top level
+c:document()              -- nearest abstraction or top-level patch, including this canvas
+c:is_abstraction()        -- whether this canvas is an abstraction instance
+c:make_filename(name)     -- build a path relative to the patch directory
+c:find_file(name)         -- search Pd's paths for an existing file, or return nil
+c:is_edit_mode()          -- whether the patch is in edit mode
+c:is_selected(self)       -- whether the object is selected
+c:font_size()             -- the patch's font size, e.g. for pd.text_bounds and g:draw_text
+c:is_dsp_on()             -- whether DSP is on and not switched off by [switch~]
+c:sample_rate()           -- sample rate of the patch in Hz
+c:signal_length()         -- samples per DSP block
+c:overlap()               -- block overlap, including that of enclosing [block~] objects
+~~~
+
+`c:is_dsp_on()` needs Pd 0.57 or later, and `c:sample_rate()`, `c:signal_length()` and `c:overlap()` need Pd 0.54 or later.
+
+Some of these values can change while the patch is running, e.g., when the user toggles edit mode or selects the object. `c:watch(object, getter, method)` keeps an eye on such a value for you, and calls `object:method(value)` whenever it changes. Note that you pass the getter function itself, e.g., `c.is_edit_mode`, rather than calling it. In the case of `c.is_selected`, the watch reports whether `object` is selected. For instance:
+
+~~~lua
+function foo:postinitialize()
+   local c = self:canvas()
+   self.edit_watch = c:watch(self, c.is_edit_mode, "edit_mode_changed")
+end
+
+function foo:edit_mode_changed(editing)
+   pd.post(editing and "edit mode" or "run mode")
+end
+~~~
+
+Just like clocks and receivers, a watch is removed automatically when its object is deleted, or earlier if you call its `destruct` method.
+
+Finally, you can send messages to a canvas with `c:send(sel, atoms)`. This works like sending a message to `pd-synth` for a subpatch `[pd synth]`, but always reaches this particular canvas. For instance, `c:send("obj", {20, 40, "osc~", 440})` creates an `[osc~ 440]` object at position 20, 40 in the patch. Other Lua objects can listen in on these messages with `c:receive(object, method)`, which returns a `pd.Receive` that gets every message sent with `c:send()`.
 
 ## Signals and graphics
 
@@ -1038,7 +1091,7 @@ function luaxfade:perform(in1, in2)
       in1[i] = in1[i]*(1-xfade) + in2[i]*xfade
       -- update the mix if time > 0 (sample countdown)
       if time > 0 then
-         -- update cycle is still in ptogress
+         -- update cycle is still in progress
          if ramp ~= 0 then
             xfade = xfade + ramp
          end
@@ -1068,13 +1121,13 @@ And here's the luaxfade.pd patch which takes a sine wave on the left and a noise
 
 ### Graphics
 
-Timothy Schoen's Pd-Lua graphics API provides you with a way to equip an object with a static or animated graphical display inside its object box on the Pd canvas. Typical examples would be various kinds of wave displays, or custom GUI objects consisting of text and simple geometric shapes. To these ends, you can adjust the size of the object box to any width and height you specify. Inside the box rectangle you can then draw text and basic geometric shapes such as lines, rectangles, circles, and arbitrary paths, through stroke and fill operations using any rgb color.
+Timothy Schoen's Pd-Lua graphics API provides you with a way to equip an object with a static or animated graphical display inside its object box on the Pd canvas. Typical examples would be various kinds of wave displays, or custom GUI objects consisting of text and simple geometric shapes. To these ends, you can adjust the size of the object box to any width and height you specify. Inside the box rectangle you can then draw text, basic geometric shapes such as lines, rectangles, circles, and arbitrary paths, through stroke and fill operations using any rgb color, as well as SVG graphics and image files.
 
-In order to enable graphics in a Pd-Lua object, you have to provide a `paint` method. This receives a graphics context `g` as its argument, which lets you set the current color, and draw text and the various different geometric shapes using that color. In addition, you can provide methods to be called in response to mouse down, up, move, and drag actions on the object, which is useful to equip your custom GUI objects with mouse-based interaction.
+In order to enable graphics in a Pd-Lua object, you have to provide a `paint` method. This receives a graphics context `g` as its argument, which lets you set the current color, and draw text and the various different geometric shapes using that color. In addition, you can provide methods to be called in response to mouse down, up, move, and drag actions on the object, and when the mouse enters or leaves it, which is useful to equip your custom GUI objects with mouse-based interaction.
 
 Last but not least, the `set_args` method lets you store internal object state in the object's creation arguments, while `get_args` lets you retrieve those arguments. This is useful if you need to keep track of persistent state when storing an object on disk (via saving the patch) or when duplicating or copying objects. Also, their companion `canvas_realizedollar` method allows you to expand symbols containing "$" patch arguments like `$0`, `$1`, etc. These three are often combined, but they can also be used separately, and they work just as well with ordinary Pd-Lua objects which don't utilize the graphics API. In fact we've already introduced them while discussing receivers, see [Expanding dollar symbols](#expanding-dollar-symbols) above, so we won't go into them again; however, check the circle-gui example included in the distribution to see how to store Lua object configuration data persistently in the creation arguments of a custom GUI object.
 
-We use a custom GUI object, a simple kind of dial, as a running example to illustrate most of these elements in the following subsections. To keep things simple, we will not discuss the graphics API in much detail here, so you may want to check the graphics subpatch in the main pdlua-help patch, which contains a detailed listing of all available methods for reference.
+We use a custom GUI object, a simple kind of dial, as a running example to illustrate most of these elements in the following subsections. After that we cover theme colors, SVG and images, and layers. The [API reference](#api-reference) at the end of this document lists all available methods.
 
 #### Getting started: A basic dial object
 
@@ -1107,7 +1160,7 @@ The `self:set_size()` call in the `initialize` method sets the pixel size of the
 
 ---
 
-**NOTE:** We mention in passing that `self:repaint()` always redraws everything, in this example the face, border, center point, and hand, even though only the hand will change with the phase angle. As of Pd-Lua 0.12.19, it is also possible to partition your graphics into *layers*, each with their own paint method, so that you only need to repaint layers that actually changed, which will improve rendering performance for complex drawings. This is beyond the scope of this introduction, however, so you may want to check the graphics subpatch in the main pdlua-help patch for details and an example.
+**NOTE:** We mention in passing that `self:repaint()` always redraws everything, in this example the face, border, center point, and hand, even though only the hand will change with the phase angle. As of Pd-Lua 0.12.19, it is also possible to partition your graphics into *layers*, each with their own paint method, so that you only need to repaint layers that actually changed, which will improve rendering performance for complex drawings. See [Layers](#layers) below.
 
 ---
 
@@ -1119,12 +1172,12 @@ function dial:paint(g)
    local x, y = self:tip()
 
    -- standard object border, fill with bg color
-   g:set_color(0)
+   g:set_color(pd.bg_color())
    g:fill_all()
 
    -- dial face
    g:fill_ellipse(2, 2, width - 4, height - 4)
-   g:set_color(1)
+   g:set_color(pd.fg_color())
    -- dial border
    g:stroke_ellipse(2, 2, width - 4, height - 4, 4)
    -- center point
@@ -1134,15 +1187,15 @@ function dial:paint(g)
 end
 ~~~
 
-The existence of the  `paint` method tells Pd-Lua that this is a graphical object. As mentioned before, this method receives a graphics context `g` as argument. The graphics context is an internal data structure keeping track of the graphics state of the object, which is used to invoke all the graphics operations. The `set_color` method of the graphics context is used to set the color for all drawing operations; in the case of `fill` operations it fills the graphical element with the color, while in the case of `stroke` operations it draws its border. There's just one color value, so we need to set the desired fill color in case of `fill`, and the desired stroke color in case of `stroke` operations. The color values 0 and 1 we use in this example are predefined, and indicate the default background color (usually white) and default foreground color (usually black), respectively.
+The existence of the  `paint` method tells Pd-Lua that this is a graphical object. As mentioned before, this method receives a graphics context `g` as argument. The graphics context is an internal data structure keeping track of the graphics state of the object, which is used to invoke all the graphics operations. The `set_color` method of the graphics context is used to set the color for all drawing operations; in the case of `fill` operations it fills the graphical element with the color, while in the case of `stroke` operations it draws its border. There's just one color value, so we need to set the desired fill color in case of `fill`, and the desired stroke color in case of `stroke` operations. The colors we use in this example come from `pd.bg_color()` and `pd.fg_color()`, which return the background and foreground colors of the current theme (usually white and black) as `{r, g, b}` tables, which `set_color` accepts directly. See [Theme colors](#theme-colors) below.
 
-It is possible to choose other colors by calling `g:set_color(r, g, b)` with rgb color values instead, with each r, g, b value ranging from 0 to 255 (i.e., a byte value). For instance, the color "teal" would be specified as 0, 128, 128, the color "orange" as 255, 165, 0, "black" as 0, 0, 0, "white" as 255, 255, 255, etc. It's also possible to add a fourth *alpha* a.k.a. opacity value a, which is a floating point number in the range 0-1, where 0 means fully transparent, 1 fully opaque, and any value in between will blend in whatever is behind the graphical element to varying degrees. As of Pd-Lua 0.12.7, alpha values are fully supported in both plugdata and purr-data. In vanilla Pd they are simply ignored at present, so all graphical objects will be opaque no matter what alpha value you specify.
+It is possible to choose other colors by calling `g:set_color(r, g, b)` or `g:set_color({r, g, b})` with rgb color values instead, with each r, g, b value ranging from 0 to 255 (i.e., a byte value). For instance, the color "teal" would be specified as 0, 128, 128, the color "orange" as 255, 165, 0, "black" as 0, 0, 0, "white" as 255, 255, 255, etc. It's also possible to add a fourth *alpha* a.k.a. opacity value a, as in `g:set_color(r, g, b, a)` or `g:set_color({r, g, b, a})`, which is a floating point number in the range 0-1, where 0 means fully transparent, 1 fully opaque, and any value in between will blend in whatever is behind the graphical element to varying degrees. As of Pd-Lua 0.12.7, alpha values are fully supported in both plugdata and purr-data. Vanilla Pd can't blend colors, so there an alpha of 0 makes the element invisible, and any other alpha value draws it fully opaque.
 
-Let's now take a closer look at the drawing operations themselves. We start out by filling the entire object rectangle, which is our drawing surface, with the default background color 0, using `g:fill_all()`. This operation is special in that it not only fills the entire object rectangle, but also creates a standard border rectangle around it. If you skip this, you'll get an object without border, which may be useful at times.
+Let's now take a closer look at the drawing operations themselves. We start out by filling the entire object rectangle, which is our drawing surface, with the theme's background color, using `g:fill_all()`. This operation is special in that it not only fills the entire object rectangle, but also creates a standard border rectangle around it, which takes on the selection color while the object is selected. If you skip this, you'll get an object without border, which may be useful at times.
 
 We then go on to fill a circle with the background color, the dial's face. The graphics API has no operation to draw a circle, so we just draw an ellipse instead. The coordinates given to `g:fill_ellipse()` are the coordinates of the rectangle surrounding the ellipse. In this case the width and height values are what we specified with `self:set_size(127, 127)` in the `initialize` method, so they are identical, and thus our ellipse is in fact a circle. Also note that we make the ellipse a little smaller and put it at a small offset from the upper left corner, so the actual width and height are reduced by 4 and the shape is centered in the object rectangle (or square, in this case).
 
-Note that we could have skipped drawing the face entirely at this point, since it just draws a white circle on white background. But we could make the face a different color later, so it's good to include it anyway.
+Note that we could have skipped drawing the face entirely at this point, since it just draws a circle in the background color on the background. But we could make the face a different color later, so it's good to include it anyway.
 
 After the face we draw its border, drawing the same ellipse again, but this time in the default foreground color and with a stroke width of 4. We then go on to draw the remaining parts, a small disk in the center which mimics the shaft on which the single hand of the dial is mounted, and the hand itself, which is just a simple line pointing in a certain direction.
 
@@ -1199,12 +1252,12 @@ function dial:paint(g)
    local x, y = self:tip()
 
    -- standard object border, fill with bg color
-   g:set_color(0)
+   g:set_color(pd.bg_color())
    g:fill_all()
 
    -- dial face
    g:fill_ellipse(2, 2, width - 4, height - 4)
-   g:set_color(1)
+   g:set_color(pd.fg_color())
    -- dial border
    g:stroke_ellipse(2, 2, width - 4, height - 4, 4)
    -- center point
@@ -1236,12 +1289,14 @@ Easy as pie. Here's how our patch looks like now:
 
 #### Mouse actions
 
-Our dial now has all the basic ingredients, but it still lacks one important piece: Interacting with the graphical representation itself using the mouse. The graphics API makes this reasonably easy since it provides us with four callback methods that we can implement. Each of these gets invoked with the current mouse coordinates relative to the object rectangle:
+Our dial now has all the basic ingredients, but it still lacks one important piece: Interacting with the graphical representation itself using the mouse. The graphics API makes this reasonably easy since it provides us with six callback methods that we can implement. Each of these gets invoked with the current mouse coordinates relative to the object rectangle:
 
 - `mouse_down(x, y)`: called when the mouse is clicked
 - `mouse_up(x, y)`: called when the mouse button is released
 - `mouse_move(x, y)`: called when the mouse changes position while the mouse button is *not* pressed
 - `mouse_drag(x, y)`: called when the mouse changes position while the mouse button *is* pressed
+- `mouse_enter(x, y)`: called when the mouse moves onto the object
+- `mouse_exit(x, y)`: called when the mouse leaves the object
 
 Here we only need the `mouse_down` and `mouse_drag` methods which let us keep track of mouse drags in the object rectangle in order to update the phase value and recalculate the tip of the hand (I told you that the `tip()` method would come in handy again!). Here's the Lua code. Note that the `mouse_down` callback is used to initialize the `tip_x` and `tip_y` member variables, which we keep track of during the drag operation, so that we can detect in `mouse_drag` when it's time to output the phase value and repaint the object:
 
@@ -1296,6 +1351,91 @@ I'm sure you can imagine many more creative uses for this simple but surprisingl
 ![Extended dial example](18-graphics6.png)
 
 The extended example adds messages for resizing the object and setting colors, and also shows how to save and restore object state in the creation arguments using the `set_args()` method mentioned at the beginning of this section. The accompanying patch covers all the examples we discussed here, and adds a third example showing how to utilize our dial object as a dB meter.
+
+#### Theme colors
+
+Both Pd and plugdata support color themes, including dark ones. So instead of hard-coding colors such as white and black, ask Pd-Lua for the colors of the current theme, so that your object matches the rest of the patch:
+
+- `pd.bg_color()`: the background color
+- `pd.fg_color()`: the foreground color, used for text and object borders
+- `pd.sel_color()`: the color of selected objects
+- `pd.gop_color()`: the color of graph-on-parent frames
+
+Each of these returns an `{r, g, b}` table, which you can pass straight to `set_color`, e.g., `g:set_color(pd.fg_color())`. Call them in your paint method rather than storing the result in `initialize`, so that your object picks up theme changes.
+
+#### SVG and images
+
+`g:draw_svg(svg, x, y)` renders SVG code, given as a string, with its top-left corner at x, y. The SVG's own `width` and `height` attributes determine its size; use `g:scale()` to draw it larger or smaller. Lua's long strings are convenient for this, and since the SVG is just a string, you can also generate it on the fly, e.g. with `string.format` to insert a theme color.
+
+`g:draw_image(filename, x, y)` draws an image file at its natural size. Pd-Lua looks for the file the same way Pd looks for other files: relative to the patch's directory, then along Pd's search path. PNG, JPEG and GIF files work in both Pd and plugdata.
+
+~~~lua
+local icon = [[
+<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="12" cy="12" r="10" fill="#e0a030"/>
+</svg>
+]]
+
+function foo:paint(g)
+   g:draw_svg(icon, 4, 4)
+   g:draw_image("logo.png", 32, 4)
+end
+~~~
+
+#### Layers
+
+Painting complex graphics takes time, so you don't want to redraw everything when only a small part of the drawing changes. For that purpose you can split the drawing into *layers*: `paint` draws layer 1, and `paint_layer_2`, `paint_layer_3`, etc. draw additional layers on top of it. `self:repaint(n)` then only redraws layer n, while `self:repaint()` still redraws all layers. Layer numbers need to be consecutive, as Pd-Lua stops at the first one that's missing.
+
+For instance, a level meter might draw its scale in the first layer, and the bar, which moves all the time, in the second:
+
+~~~lua
+function meter:paint(g)
+   -- background and scale, only painted when everything is redrawn
+   g:set_color(pd.bg_color())
+   g:fill_all()
+   -- ... scale markings ...
+end
+
+function meter:paint_layer_2(g)
+   local width, height = self:get_size()
+   g:set_color(0, 200, 100)
+   g:fill_rect(2, height * (1 - self.level), width - 4, height * self.level)
+end
+
+function meter:in_1_float(level)
+   self.level = level
+   self:repaint(2)
+end
+~~~
+
+## Properties panels
+
+Pd-Lua objects can also have a properties panel, which users open from the object's context menu like with any other Pd object. To give your object one, define a `properties` method. It receives a properties context `p`, which you use to group the settings in frames and add a widget for each setting. Each widget names a method of your object, which gets called with the new value when the user changes the setting.
+
+~~~lua
+function foo:properties(p)
+   p:new_frame("Appearance", 2)                        -- titled group, with widgets in 2 columns
+   p:add_color("Color", "update_color", self.color)    -- {r, g, b} table or "#rrggbb" string
+   p:add_check("Filled", "update_filled", self.filled) -- true/false or 1/0
+   p:new_frame("Behavior", 2)
+   p:add_text("Label", "update_label", self.label)
+   p:add_int("Steps", "update_steps", self.steps, 1, 16)  -- min and max are optional
+   p:add_float("Gain", "update_gain", self.gain, 0, 1)
+   p:add_combo("Shape", "update_shape", self.shape, {"Circle", "Square", "Triangle"})
+end
+
+function foo:update_color(color)
+   self.color = color  -- {r, g, b}
+   self:repaint()
+end
+
+function foo:update_shape(index)
+   self.shape = index  -- 1 for "Circle", 2 for "Square", etc.
+   self:repaint()
+end
+~~~
+
+Check boxes pass 1 or 0, text fields a string, number boxes a number, and combo boxes the number of the chosen entry, counting from 1. Settings aren't saved with the patch automatically, so if they should persist, store them in the creation arguments with `set_args()` and restore them in `initialize`, as explained in [Expanding dollar symbols](#expanding-dollar-symbols). The props.pd_lua example shows all the available widgets.
 
 ## Live coding
 
@@ -1524,6 +1664,201 @@ This method obviously requires some preparation and diligence when being used li
 
 Congratulations! If you made it this far, you should have learned more than enough to start using Pd-Lua successfully for your own projects. You should also be able to read and understand the many examples in the Pd-Lua distribution, which illustrate all the various features in much more detail than we could muster in this introduction. You can find these in the examples folder, both in the Pd-Lua sources and the pdlua folder of your Pd installation.
 
-The examples accompanying this tutorial (including the pdx.lua, pdlua-remote.el and pdlua-remote.pd files mentioned at the end of the pdx.lua section) are also available for your perusal in the examples subdirectory of the folder where you found this document.
+The examples accompanying this tutorial (including the pdx.lua, pd-remote.el and pd-remote.pd files mentioned at the end of the pdx.lua section) are also available for your perusal in the examples subdirectory of the folder where you found this document.
 
 Finally, I'd like to thank Claude Heiland-Allen for creating such an amazing tool, it makes programming Pd externals really easy and fun. Kudos also to Roberto Ierusalimschy for Lua, which for me is one of the best-designed, easiest to learn, and most capable multi-paradigm scripting languages there are today, while also being fast, simple, and light-weight.
+
+## API reference
+
+Here is everything Pd-Lua offers in one place. Optional arguments are shown with their default values. The sections above explain these functions in more detail.
+
+### pd
+
+~~~lua
+pd.post(msg)                           -- print msg in the Pd console
+pd.send(name, sel, atoms)              -- send a message to the receiver name
+pd.getvalue(name)                      -- value of the [value] variable name, or nil
+pd.setvalue(name, x)                   -- set the [value] variable name, true on success
+pd.systime()                           -- Pd's logical time, in pd.TIMEUNITPERMSEC units
+pd.timesince(systime)                  -- msec elapsed since a pd.systime() value
+pd.TIMEUNITPERMSEC                     -- systime units per msec
+pd.flavor()                            -- "pure-data", "plugdata" or "purr-data"
+pd.bg_color()                          -- theme colors as {r, g, b} tables: background,
+pd.fg_color()                          -- foreground,
+pd.sel_color()                         -- selection,
+pd.gop_color()                         -- and graph-on-parent frame
+pd.text_bounds(font_size, text)        -- width, height of text as g:draw_text draws it
+
+-- Shortcuts
+pd.class(name)                         -- pd.Class:new():register(name)
+pd.table(name)                         -- pd.Table:new():sync(name)
+pd.clock(object, method)               -- pd.Clock:new():register(object, method)
+pd.receive(object, name, method)       -- pd.Receive:new():register(object, name, method)
+
+-- Constants
+DATA, SIGNAL                           -- inlet and outlet types
+TOP_LEFT, TOP_CENTER, TOP_RIGHT,       -- g:draw_text alignments
+CENTER_LEFT, CENTER, CENTER_RIGHT,
+BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT
+~~~
+
+### pd.Class
+
+~~~lua
+local foo = pd.Class:new():register(name)  -- create the object class name, or return it if it exists
+
+-- Methods you define
+function foo:initialize(sel, atoms) end    -- set up a new object, return true on success
+function foo:postinitialize() end          -- runs after initialize, once the object exists
+function foo:finalize() end                -- runs when the object is deleted
+function foo:in_1_float(x) end             -- message handlers: in_<n>_<sel>, in_n_<sel>, in_<n>, in_n
+function foo:dsp(samplerate, blocksize, nchannels) end -- DSP turned on or the DSP graph changed
+function foo:perform(in1, in2, ...) end    -- one table per signal inlet in, one per signal outlet out
+function foo:paint(g) end                  -- see Graphics below
+function foo:properties(p) end             -- see Properties below
+function foo:prereload() end               -- pdx.lua: before the script is reloaded
+function foo:postreload() end              -- pdx.lua: after the script is reloaded
+
+-- Member variables, set in initialize
+self.inlets                                -- number of inlets, or a table of DATA and SIGNAL
+self.outlets                               -- number of outlets, or a table of DATA and SIGNAL
+
+-- Methods you call
+self:outlet(n, sel, atoms)                 -- send a message out of outlet n
+self:error(msg)                            -- print an error that "Find Last Error" can trace
+self:canvas()                              -- the pd.Canvas that contains the object
+self:get_args()                            -- the object's creation arguments, as a table
+self:set_args(atoms)                       -- change the creation arguments saved with the patch
+self:canvas_realizedollar(s)               -- same as self:canvas():realize_dollar(s)
+self:signal_setmultiout(outlet, nchannels) -- channel count of a signal outlet, call it from dsp
+self:set_size(width, height)               -- size of the object box
+width, height = self:get_size()
+self:repaint(layer=0)                      -- redraw that layer, or all layers if layer is 0
+self:dofile(file)                          -- run a Lua file, searched relative to the patch
+self:dofilex(file)                         -- run a Lua file, searched relative to the script
+self:whoami()                              -- the object's script name
+~~~
+
+### pd.Canvas
+
+~~~lua
+local c = self:canvas()
+c:args()                         -- patch creation arguments, inherited by ordinary subpatches
+c:directory()                    -- patch directory
+c:name()                         -- canvas name, e.g. "synth" for [pd synth]
+c:realize_dollar(s)              -- expand $0, $1, ... in the string s for this canvas
+c:parent()                       -- enclosing canvas, or nil at the top level
+c:document()                     -- nearest abstraction or top-level patch, including c itself
+c:is_abstraction()               -- whether c is an abstraction instance
+c:make_filename(name)            -- path of name relative to the patch directory
+c:find_file(name)                -- full path of an existing file on Pd's search path, or nil
+c:is_edit_mode()                 -- whether the patch is in edit mode
+c:is_selected(object)            -- whether a Lua object in this canvas is selected
+c:font_size()                    -- the patch's font size
+c:is_dsp_on()                    -- whether DSP is on and not switched off by [switch~] (Pd 0.57+)
+c:sample_rate()                  -- sample rate in Hz, after [block~] resampling (Pd 0.54+)
+c:signal_length()                -- samples per DSP block (Pd 0.54+)
+c:overlap()                      -- block overlap, including enclosing [block~] objects (Pd 0.54+)
+c:send(sel, atoms)               -- send a message to this canvas and its c:receive() receivers
+c:receive(object, method)        -- pd.Receive for the messages sent with c:send()
+c:watch(object, getter, method)  -- call object:method(value) whenever getter's value changes
+~~~
+
+### pd.Receive
+
+~~~lua
+local r = pd.Receive:new():register(object, name, method)
+-- calls object:method(sel, atoms) for every message sent to name
+r:destruct()                     -- stop receiving; happens anyway when the object is deleted
+~~~
+
+### pd.Clock
+
+~~~lua
+local clock = pd.Clock:new():register(object, method)
+-- calls object:method() whenever the clock goes off
+clock:delay(time)                -- go off after time msec
+clock:set(systime)               -- go off at the absolute time systime, see pd.systime()
+clock:unset()                    -- cancel
+clock:destruct()                 -- remove the clock; happens anyway when the object is deleted
+~~~
+
+### pd.Table
+
+~~~lua
+local t = pd.Table:new():sync(name)  -- the Pd array name, or nil if there is none
+t:length()                       -- number of elements
+t:get(i)                         -- element i, counting from 0, or nil if out of range
+t:set(i, x)                      -- set element i to x
+t:redraw()                       -- update the array's graph after changing it
+t:destruct()                     -- invalidate t
+~~~
+
+### Graphics
+
+All coordinates are in pixels relative to the top-left corner of the object.
+
+~~~lua
+-- Methods you define; defining paint turns the object into a GUI object
+function foo:paint(g) end            -- draw layer 1, using graphics context g
+function foo:paint_layer_2(g) end    -- draw layer 2 on top of it (same for 3, 4, ...)
+function foo:mouse_down(x, y) end    -- mouse button pressed
+function foo:mouse_up(x, y) end      -- mouse button released
+function foo:mouse_move(x, y) end    -- mouse moved while the button is up
+function foo:mouse_drag(x, y) end    -- mouse moved while the button is down
+function foo:mouse_enter(x, y) end   -- mouse moved onto the object
+function foo:mouse_exit(x, y) end    -- mouse left the object
+
+-- Colors
+g:set_color(r, g, b, a=1)            -- color for subsequent drawing; r, g, b 0-255, alpha 0-1
+g:set_color({r, g, b, a=1})          -- same, with the color as a table, e.g. g:set_color(pd.fg_color())
+
+-- Shapes
+g:fill_all()                         -- fill the object box and draw the standard object border
+g:fill_rect(x, y, w, h)
+g:stroke_rect(x, y, w, h, line_width=1)
+g:fill_rounded_rect(x, y, w, h, corner_radius)
+g:stroke_rounded_rect(x, y, w, h, corner_radius, line_width=1)
+g:fill_ellipse(x, y, w, h)           -- ellipse inside the given rectangle
+g:stroke_ellipse(x, y, w, h, line_width=1)
+g:draw_line(x1, y1, x2, y2, line_width=1)
+g:stroke_path(p, line_width=1)       -- see Path below
+g:fill_path(p)
+
+-- Text
+g:draw_text(text, x, y, w, font_size, alignment=TOP_LEFT)
+-- Wraps the text at width w. font_size defaults to the patch's font size in Pd, and 12 in
+-- plugdata. alignment says which point of the text is placed at x, y.
+
+-- SVG and images
+g:draw_svg(svg, x, y)                -- SVG code as a string, at the size given in the SVG
+g:draw_image(filename, x, y)         -- image file, found via the patch directory and search path
+
+-- Transformations, valid until reset_transform() or the end of the paint method
+g:translate(dx, dy)                  -- move the origin
+g:scale(sx, sy)                      -- scale everything drawn afterwards
+g:reset_transform()
+~~~
+
+### Path
+
+~~~lua
+local p = Path(x, y)                 -- start a new path at x, y
+p:line_to(x, y)                      -- straight line
+p:quad_to(x1, y1, x2, y2)            -- quadratic Bézier curve: control point, end point
+p:cubic_to(x1, y1, x2, y2, x3, y3)   -- cubic Bézier curve: two control points, end point
+p:close()                            -- line back to the start point
+~~~
+
+### Properties
+
+~~~lua
+p:new_frame(title, columns)                  -- start a titled group of widgets
+p:add_check(label, method, value)            -- check box; value true/false or 1/0
+p:add_text(label, method, value)             -- text field
+p:add_color(label, method, value)            -- color; value {r, g, b} or "#rrggbb"
+p:add_int(label, method, value, min, max)    -- integer box; min and max are optional
+p:add_float(label, method, value, min, max)  -- number box; min and max are optional
+p:add_combo(label, method, value, items)     -- drop-down list; value counts from 1
+-- Each widget calls object:method(new_value) when the user changes the setting.
+~~~

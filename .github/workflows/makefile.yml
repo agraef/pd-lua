@@ -6,60 +6,88 @@ on:
     tags: [ '*' ]
   pull_request:
     branches: [ master ]
+  workflow_dispatch:
+
+env:
+  PD_VERSION: 0.56-2
 
 jobs:
-  ubuntu-build:
+  ubuntu-amd64-build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
         floatsize: [32, 64]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
         fetch-depth: 0
 
     - name: install dependencies
-      run: git clone --branch=0.55-0 --depth=1 https://github.com/pure-data/pure-data.git
+      run: git clone --branch=$PD_VERSION --depth=1 https://github.com/pure-data/pure-data.git
 
     - name: make
       run: make install PDDIR=./pure-data objectsdir=./build floatsize=${{ matrix.floatsize }} extension=linux-amd64-${{ matrix.floatsize }}.so
 
     - name: upload
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
-        name: pdlua-ubuntu-pd${{ matrix.floatsize }}
+        name: pdlua-ubuntu-amd64-pd${{ matrix.floatsize }}
         path: build
 
-  macos-build:
+  ubuntu-arm64-build:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        floatsize: [32, 64]
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: install dependencies
+      run: git clone --branch=$PD_VERSION --depth=1 https://github.com/pure-data/pure-data.git
+
+    - name: make
+      run: make install PDDIR=./pure-data objectsdir=./build floatsize=${{ matrix.floatsize }} extension=linux-arm64-${{ matrix.floatsize }}.so
+
+    - name: upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: pdlua-ubuntu-arm64-pd${{ matrix.floatsize }}
+        path: build
+
+  macos-universal-build:
     runs-on: macos-latest
     strategy:
       matrix:
         floatsize: [32, 64]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
         fetch-depth: 0
 
     - name: install dependencies
       run: |
-        wget https://github.com/pure-data/pure-data/archive/refs/tags/0.55-0.zip
-        unzip 0.55-0.zip
+        wget https://github.com/pure-data/pure-data/archive/refs/tags/$PD_VERSION.zip
+        unzip $PD_VERSION.zip
 
     - name: make
-      run: make install objectsdir=./build PDDIR=./pure-data-0.55-0 arch="arm64 x86_64" floatsize=${{ matrix.floatsize }} extension=darwin-fat-${{ matrix.floatsize }}.so
+      run: make install objectsdir=./build PDDIR=./pure-data-$PD_VERSION arch="arm64 x86_64" floatsize=${{ matrix.floatsize }} extension=darwin-fat-${{ matrix.floatsize }}.so
 
     - name: upload
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
-        name: pdlua-macos-pd${{ matrix.floatsize }}
+        name: pdlua-macos-universal-pd${{ matrix.floatsize }}
         path: build
 
-  windows-build:
-    runs-on: windows-2019
+  windows-amd64-build:
+    runs-on: windows-latest
     strategy:
       matrix:
         floatsize: [32, 64]
@@ -67,31 +95,36 @@ jobs:
       CC: gcc
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
         fetch-depth: 0
 
-    - name: install dependencies for 32-bit
-      if: matrix.floatsize == 32
+    - name: setup MSYS2 MINGW64
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: MINGW64
+        update: true
+        install: mingw-w64-x86_64-gcc make
+
+    - name: install Pure Data
+      shell: pwsh
       run: |
-        C:\msys64\usr\bin\wget.exe http://msp.ucsd.edu/Software/pd-0.55-0.msw.zip
-        unzip pd-0.55-0.msw.zip
+        $id = (${{ matrix.floatsize }} -eq 64) ? "MillerPuckette.Pd64" : "MillerPuckette.PureData"
+        $dir = (${{ matrix.floatsize }} -eq 64) ? "Pd64" : "Pd"
+        winget install --id $id --exact --version $env:PD_VERSION --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        "PD_HOME=$env:ProgramFiles\$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-    - name: install dependencies for 64-bit
-      if: matrix.floatsize == 64
-      run: | # unfortunately, the folder name convention is slightly different here
-        C:\msys64\usr\bin\wget.exe https://puredata.info/downloads/pure-data/releases/0.55-0-pd64/Pd64-0.55-0.msw.zip
-        unzip Pd64-0.55-0.msw.zip
-        ren Pd-0.55.0 pd-0.55-0
-
-    - name: make 32-bit
-      run: make install objectsdir=./build PDDIR=./pd-0.55-0 PDINCLUDEDIR=./pd-0.55-0/src PDBINDIR=./pd-0.55-0/bin floatsize=${{ matrix.floatsize }} extension=windows-amd64-${{ matrix.floatsize }}.dll
+    - name: make
+      shell: msys2 {0}
+      run: |
+        pd_home=$(cygpath -u "$PD_HOME")
+        make install objectsdir=./build PDINCLUDEDIR="$pd_home/src" PDBINDIR="$pd_home/bin" floatsize=${{ matrix.floatsize }} extension=windows-amd64-${{ matrix.floatsize }}.dll
 
     - name: upload
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
-        name: pdlua-windows-pd${{ matrix.floatsize }}
+        name: pdlua-windows-amd64-pd${{ matrix.floatsize }}
         path: build
 
 # Big thanks to @tomara-x and @timothyschoen for showing me how to do this! -ag
@@ -99,10 +132,10 @@ jobs:
   github-release:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    needs: [ubuntu-build, macos-build, windows-build]
+    needs: [ubuntu-amd64-build, ubuntu-arm64-build, macos-universal-build, windows-amd64-build]
 
     steps:
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
 
     - name: ziptie
       run: |
@@ -110,7 +143,7 @@ jobs:
         for x in pdlua-*; do (cd $x && zip -r ../dist/$x.zip pdlua/); done
 
     - name: release
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@v3
       with:
         prerelease: true
         draft: true
@@ -128,7 +161,7 @@ jobs:
 
     steps:
     - name: download artifacts # FIXME: currently downloads all artifacts redundantly for each OS
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         path: artifacts
 
@@ -136,7 +169,7 @@ jobs:
       run: cp -rn artifacts/pdlua-${{ matrix.os }}*/* .
 
     - name: upload package
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: pdlua-${{ matrix.os }}
         path: pdlua
@@ -149,7 +182,7 @@ jobs:
         os: [windows, macos, ubuntu]
 
     steps:
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: pdlua-${{ matrix.os }}
         path: pdlua-${{ matrix.os }}
@@ -177,21 +210,21 @@ jobs:
     runs-on: ubuntu-latest
     needs: [merge-for-deken]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         path: pdlua-src
 
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: pdlua-windows
         path: pdlua-windows
 
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: pdlua-macos
         path: pdlua-macos
 
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: pdlua-ubuntu
         path: pdlua-ubuntu

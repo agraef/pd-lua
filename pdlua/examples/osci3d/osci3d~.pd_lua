@@ -28,8 +28,8 @@ function osci3d:reset()
   self.DRAW_GRID = 1
   self.STROKE_WIDTH = 1
   self.ZOOM = 1
-  self.COLOR = {Colors.foreground}
-  self.BACKGROUND = {Colors.background}
+  self.COLOR = pd.fg_color()
+  self.BACKGROUND = pd.bg_color()
   self.PERSPECTIVE = 1
   self.rotationAngleX, self.rotationAngleY = 0, 0
   self.rotationStartAngleX, self.rotationStartAngleY = 0, 0
@@ -80,7 +80,7 @@ function osci3d:perform(in1, in2, in3)
 end
 
 function osci3d:paint(g)
-  g:set_color(table.unpack(self.BACKGROUND))
+  g:set_color(self.BACKGROUND)
   g:fill_all()
 
   -- draw ground grid
@@ -109,7 +109,7 @@ function osci3d:paint(g)
     self.rotatedSignal[i] = self:rotateX(rotatedVertex, self.rotationAngleX)
   end
 
-  g:set_color(table.unpack(self.COLOR))
+  g:set_color(self.COLOR)
   local p = Path(self:projectVertex(self.rotatedSignal[1], self.ZOOM))
   for i = 2, self.BUFFERSIZE do
     p:line_to(self:projectVertex(self.rotatedSignal[i], self.ZOOM))

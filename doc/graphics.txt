@@ -47,6 +47,7 @@ g:set_size(w, h)                                               -- Sets the size 
 width, height = g:get_size(w, h)                               -- Gets the size of the object
 
 g:set_color(r, g, b, a=1.0)                                    -- Sets the color for the next drawing operation
+g:set_color({r, g, b, a=1.0})                                  -- Same, with the color as a table
 
 g:fill_ellipse(x, y, w, h)                                     -- Draws a filled ellipse at the specified position and size
 g:stroke_ellipse(x, y, w, h, line_width)                       -- Draws the outline of an ellipse at the specified position and size

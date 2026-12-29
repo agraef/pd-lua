@@ -46,13 +46,41 @@ pd._clearrequirepath = function()
 end
 
 -- check if we need to register a basename class first
+pd._resolve_classname = function (name)
+  local fullpath = pd._pathnames[name]
+  if nil ~= pd._classes[fullpath] then
+    return fullpath
+  end
+
+  local basename = string.match(name, ".*/([^/]+)$")
+  if basename then
+    fullpath = pd._pathnames[basename]
+    if nil ~= pd._classes[fullpath] then
+      pd._pathnames[name] = fullpath
+      return fullpath
+    end
+  else
+    local suffix = "/" .. name
+    for othername, otherpath in pairs(pd._pathnames) do
+      if type(otherpath) == "string" and
+         string.sub(othername, -#suffix) == suffix and
+         nil ~= pd._classes[otherpath] then
+        pd._pathnames[name] = otherpath
+        return otherpath
+      end
+    end
+  end
+
+  return nil
+end
+
 pd._checkbase = function (name)
-  return pd._pathnames[name] == true
+  return pd._pathnames[name] == true and nil == pd._resolve_classname(name)
 end
 
 -- constructor dispatcher
 pd._constructor = function (name, atoms)
-  local fullpath = pd._pathnames[name]
+  local fullpath = pd._resolve_classname(name)
   if nil ~= pd._classes[fullpath] then
     local o = pd._classes[fullpath]:new():construct(name, atoms)
     if o then
@@ -91,11 +119,34 @@ pd._perform_dsp = function (object, ...)
   end
 end
 
--- repaint method dispatcher
-pd._repaint = function (object)
+-- draw properties
+pd._properties = function (object, p)
   local obj = pd._objects[object]
-  if nil ~= obj and type(obj.repaint) == "function" then
-    obj:repaint(0)
+  if nil ~= obj and type(obj.properties) == "function" then
+        obj:properties(p)
+        return true
+  else
+        return false
+  end
+end
+
+-- set properties
+pd._set_properties = function (object, method, args)
+  local obj = pd._objects[object]
+  if obj ~= nil and type(obj[method]) == "function" then
+        local propertiesmethod = obj[method]
+        propertiesmethod(obj, args) -- Passa `obj` explicitamente como `self`
+  else
+        pd._error(obj._object, "method ".. method .. " does not exist")
+  end
+end
+
+-- repaint method dispatcher. Invoked from the deferred GUI callback, so this
+-- must run the paint itself and not pd.Class:repaint (that only enqueues).
+pd._repaint = function (object, layer)
+  local obj = pd._objects[object]
+  if nil ~= obj and type(obj._repaint_now) == "function" then
+    obj:_repaint_now(layer or 0)
   end
 end
 
@@ -115,6 +166,12 @@ pd._mouseevent = function (object, x, y, event_type)
     if event_type == 3 and type(obj.mouse_drag) == "function" then
       obj:mouse_drag(x, y)
     end
+    if event_type == 4 and type(obj.mouse_enter) == "function" then
+      obj:mouse_enter(x, y)
+    end
+    if event_type == 5 and type(obj.mouse_exit) == "function" then
+      obj:mouse_exit(x, y)
+    end
   end
 end
 
@@ -123,6 +180,14 @@ pd._clockdispatch = function (c)
   if nil ~= pd._clocks[c] then
     local m = pd._clocks[c]._method
     pd._clocks[c]._target[m](pd._clocks[c]._target)
+  end
+end
+
+-- selection dispatcher, kicks the object's canvas:watch() clocks for is_selected
+pd._selectdispatch = function (object)
+  local obj = pd._objects[object]
+  for _, clock in pairs(obj and obj._clocks or {}) do
+    if clock._on_select then clock:delay(0) end
   end
 end
 
@@ -299,6 +364,60 @@ function pd.Receive:dispatch(sel, atoms)
   self._target[self._method](self._target, sel, atoms)
 end
 
+-- canvases
+local Canvas = pd.Canvas
+
+function Canvas:receive(object, method)
+  local receive = pd.Receive:new():register(object, pd._canvaschannel(self), method)
+  -- holding the canvas keeps its receive symbol from being reused by a new canvas
+  if receive then receive._canvas = self end
+  return receive
+end
+
+-- getters canvas:watch() accepts, false for those whose value never changes
+local watchable = {
+  [Canvas.is_edit_mode] = true, [Canvas.is_selected] = true, [Canvas.is_dsp_on] = true,
+  [Canvas.sample_rate] = true, [Canvas.signal_length] = true, [Canvas.overlap] = true,
+  [Canvas.font_size] = true, [Canvas.name] = true, [Canvas.directory] = true, [Canvas.args] = true,
+  [Canvas.is_abstraction] = false, [Canvas.parent] = false, [Canvas.document] = false,
+}
+
+local function differs(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a ~= b end
+  if #a ~= #b then return true end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return true end
+  end
+  return false
+end
+
+function Canvas:watch(object, getter, method)
+  if watchable[getter] == false then
+    pd.post("pdlua: canvas:watch: this value cannot change")
+    return nil
+  end
+  assert(watchable[getter], "canvas:watch: expected a pd.Canvas getter")
+  assert(type(object[method]) == "function", "canvas:watch: no method " .. tostring(method))
+  local subject = getter == Canvas.is_selected and object or nil
+  local value = getter(self, subject)
+  -- selection changes arrive through pd._selectdispatch: from Pd for GUI objects, from plugdata for all
+  local on_select = subject and (type(object.paint) == "function" or pd.flavor() == "plugdata")
+  local watch
+  object._clocks = object._clocks or {}
+  -- sharing the owner's _clocks destroys the watch along with the owner
+  watch = pd.Clock:new():register({_object = object._object, _clocks = object._clocks, tick = function()
+    local new = getter(self, subject)
+    if not on_select then watch:delay(50) end
+    if differs(new, value) then
+      value = new
+      object[method](object, new)
+    end
+  end}, "tick")
+  watch._on_select = on_select
+  if not on_select then watch:delay(50) end
+  return watch
+end
+
 -- patchable objects
 pd.Class = pd.Prototype:new()
 
@@ -341,11 +460,12 @@ function pd.Class:register(name)
   self._class, self._class_gfx = pd._register(name)  -- register new class
   self._name = name
   self._loadpath = fullpath
+  local suffix = jit and ".pd_luajit" or ".pd_lua"
   if name == "pdlua" then
     self._scriptname = "pd.lua"
   else
-    self._scriptname = name .. ".pd_lua"
-  end -- mrpeach 20111027
+    self._scriptname = name .. suffix
+  end-- mrpeach 20111027
   return self                       -- return new
 end
 
@@ -362,6 +482,9 @@ function pd.Class:construct(sel, atoms)
     pd._createoutlets(self._object, self.outlets)
     if type(self.paint) == "function" then
         pd._creategui(self._object)
+    end
+    if(type(self.properties) == "function") then
+        pd._set_propertiesfn(self._object)
     end
     self:postinitialize()
     return self
@@ -406,7 +529,17 @@ function pd.Class:destruct()
   pd._destroy(self._object)
 end
 
+local function has_selector_method(self, inlet, sel)
+  return type(self[string.format("in_%d_%s", inlet, sel)]) == "function" or type(self["in_n_" .. sel]) == "function"
+end
+
+local atom_selector = { number = "float", string = "symbol", userdata = "pointer" }
+
 function pd.Class:dispatch(inlet, sel, atoms)
+  -- Pd's default methods: bang/float/symbol/pointer fall back to list, empty and one-atom lists the other way
+  local alt = sel == "list" and (#atoms == 0 and "bang" or #atoms == 1 and atom_selector[type(atoms[1])])
+      or (sel == "bang" or sel == "float" or sel == "symbol" or sel == "pointer") and "list"
+  if alt and not has_selector_method(self, inlet, sel) and has_selector_method(self, inlet, alt) then sel = alt end
   local m = self[string.format("in_%d_%s", inlet, sel)]
   if type(m) == "function" then
     if sel == "bang"    then return m(self)           end
@@ -433,6 +566,10 @@ function pd.Class:dispatch(inlet, sel, atoms)
   if type(m) == "function" then
     return m(self, inlet, sel, atoms)
   end
+  -- like Pd's obj_list(), spread an unhandled list over the inlets
+  if inlet == 1 and sel == "list" and #atoms > 1 then
+    return pd._inletlist(self._object, atoms)
+  end
   self:error(
      string.format("no method for `%s' at inlet %d of Lua object `%s'",
 		   sel, inlet, self._name)
@@ -457,8 +594,12 @@ function pd.Class:set_args(args)
   pd._set_args(self._object, args)
 end
 
+function pd.Class:canvas()
+  return pd._objectcanvas(self._object)
+end
+
 function pd.Class:canvas_realizedollar(s)
-  return pd._canvas_realizedollar(self._object, s)
+  return self:canvas():realize_dollar(s)
 end
 
 function pd.Class:signal_setmultiout(n, channelcount)
@@ -474,6 +615,12 @@ function pd.Class:repaint(layer)
     self:error(string.format("repaint: invalid layer %s, must be number or nil", tostring(layer)))
     return
   end
+  -- One pending paint per object. Pd runs it from sys_queuegui, and holds
+  -- that queue while the GUI has not caught up (for example a save dialog).
+  pd._queue_repaint(self._object, layer or 0)
+end
+
+function pd.Class:_repaint_now(layer)
   if layer == nil or layer <= 1 then
     if type(self.paint) == "function" then
       local g = _gfx_internal.start_paint(self._object, 1);
@@ -564,7 +711,7 @@ function pd.Class:get_class() -- accessor for t_class*
   return pd._get_class(self) or nil
 end
 
-local lua = pd.Class:new():register("pdlua")  -- global controls (the [pdlua] object only)
+local lua = pd.Class:new():register(jit and "pdluajit" or "pdlua")  -- global controls (the [pdlua] object only)
 
 function lua:initialize(sel, atoms)
   self.inlets = 1
@@ -576,8 +723,7 @@ function lua:in_1_load(atoms)  -- execute a script
   self:dofile(atoms[1])
 end
 
-
-local luax = pd.Class:new():register("pdluax")  -- classless lua externals (like [pdluax foo])
+local luax = pd.Class:new():register(jit and "pdluaxjit" or "pdluax")  -- classless lua externals (like [pdluax foo])
 
 function luax:initialize(sel, atoms)          -- motivation: pd-list 2007-09-23
   if not atoms[1] then
@@ -626,7 +772,17 @@ end
 -- constants used in the signal and graphics API
 DATA = 0
 SIGNAL = 1
-Colors = {background = 0, foreground = 1, outline = 2}
+
+-- Text alignment constants
+TOP_LEFT = 0
+TOP_CENTER = 1
+TOP_RIGHT = 2
+CENTER_LEFT = 3
+CENTER = 4
+CENTER_RIGHT = 5
+BOTTOM_LEFT = 6
+BOTTOM_CENTER = 7
+BOTTOM_RIGHT = 8
 
 -- pre-load pdx.lua (advanced live coding support); if you don't want this,
 -- just comment out the line below
