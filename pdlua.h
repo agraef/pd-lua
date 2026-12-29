@@ -16,6 +16,9 @@
  **/
 
 #include "m_pd.h"
+#ifdef PLUGDATA
+#include "plugdata_graphics.h"
+#endif
 
 typedef enum {SCALE, TRANSLATE} transform_type;
 
@@ -91,18 +94,8 @@ typedef struct _pdlua_gfx
 #endif
     struct pdlua_proxycanvas *proxycanvas;
 #else
-    int current_layer;
-    t_clock *repaint_clock; // Runs a repaint() that was requested from inside a paint method
     int is_selected;
-    void(*pdlua_gfx_select)(void* o, int state);
-    void(*plugdata_draw_callback)(void*, int, t_symbol*, int, t_atom*); // Callback to perform drawing in plugdata
-    void(*pdlua_gfx_mouse_down)(void* o, int x, int y);
-    void(*pdlua_gfx_mouse_up)(void* o, int x, int y);
-    void(*pdlua_gfx_mouse_move)(void* o, int x, int y);
-    void(*pdlua_gfx_mouse_drag)(void* o, int x, int y);
-    void(*pdlua_gfx_mouse_enter)(void *x, int xpos, int ypos);
-    void(*pdlua_gfx_mouse_exit)(void *x, int xpos, int ypos);
-    void(*pdlua_gfx_repaint)(void* o, int firsttime);
+    int is_complete; // Set when a paint method reaches the end
 #endif
 } t_pdlua_gfx;
 

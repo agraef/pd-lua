@@ -1,10 +1,6 @@
 /* Included by both Lua backends. */
 #define CANVAS_MT "pdlua.Canvas"
 
-#ifdef PLUGDATA
-static void (*plugdata_text_bounds)(int size, const char *text, float *width, float *height);
-#endif
-
 static t_float (*canvas_sr_fn)(t_canvas *);
 static int (*canvas_length_fn)(t_canvas *);
 static int (*canvas_switch_fn)(t_canvas *);
@@ -148,8 +144,8 @@ static int pdlua_text_bounds(lua_State *L)
     int size = luaL_checkinteger(L, 1);
     const char *text = luaL_checkstring(L, 2);
 #ifdef PLUGDATA
-    float w, h;
-    plugdata_text_bounds(size, text, &w, &h);
+    t_float w, h;
+    plugdata_graphics->text_size(text, size, &w, &h);
     lua_pushnumber(L, w);
     lua_pushnumber(L, h);
 #else

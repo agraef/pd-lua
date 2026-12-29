@@ -63,6 +63,10 @@ static int xxsys_hostfontsize(int fontsize, int zoom)
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 
+#ifdef PLUGDATA
+static const t_plugdata_graphics *plugdata_graphics;
+#endif
+
 static void mylua_error (lua_State *L, t_pdlua *o, const char *descr);
 
 // Functions that need to be implemented separately for each Pd flavour
@@ -126,28 +130,13 @@ static void pdlua_gfx_free(t_pdlua_gfx *gfx) {
         freebytes(gfx->images_last_used, gfx->num_images * sizeof(uint32_t));
     }
 #endif
-#else
-    if (gfx->repaint_clock) clock_free(gfx->repaint_clock);
 #endif
 }
-
-#ifdef PLUGDATA
-static void pdlua_gfx_repaint_do(t_pdlua *o, int firsttime, int layer);
-static void pdlua_gfx_repaint_tick(t_pdlua *o) { pdlua_gfx_repaint_do(o, 0, 0); }
-#endif
 
 /* Run the Lua paint methods. layer 0 paints every layer. */
 static void pdlua_gfx_repaint_do(t_pdlua *o, int firsttime, int layer) {
 #ifndef PLUGDATA
     o->gfx.first_draw = firsttime;
-#else
-    /* plugdata paints right away, so a repaint() from inside a paint method waits a frame */
-    if (o->gfx.current_layer > 0) {
-        if (!o->gfx.repaint_clock)
-            o->gfx.repaint_clock = clock_new(o, (t_method)pdlua_gfx_repaint_tick);
-        clock_delay(o->gfx.repaint_clock, 1000. / 60.);
-        return;
-    }
 #endif
     lua_getglobal(__L(), "pd");
     lua_getfield (__L(), -1, "_repaint");
@@ -162,8 +151,6 @@ static void pdlua_gfx_repaint_do(t_pdlua *o, int firsttime, int layer) {
     lua_pop(__L(), 1); /* pop the global "pd" */
 #ifndef PLUGDATA
     o->gfx.first_draw = 0;
-#else
-    o->gfx.current_layer = -1; /* a failed paint never reaches end_paint */
 #endif
 }
 
@@ -204,14 +191,23 @@ static void pdlua_queue_repaint(t_pdlua *o, int firsttime, int layer) {
     }
 }
 #else
-static void pdlua_gfx_cancel_repaint(t_pdlua *o) { if (o->gfx.repaint_clock) clock_unset(o->gfx.repaint_clock); }
+/* plugdata's "__paint__" method */
+static int pdlua_gfx_paint(t_pdlua *o, const t_plugdata_graphics *graphics, int layer) {
+    (void)graphics;
+    o->gfx.is_complete = 0;
+    pdlua_gfx_repaint_do(o, 0, layer);
+    return o->gfx.is_complete;
+}
+
+static void pdlua_gfx_cancel_repaint(t_pdlua *o) {
+}
 #endif
 
 static void pdlua_gfx_repaint(t_pdlua *o, int firsttime) {
 #ifndef PLUGDATA
     pdlua_queue_repaint(o, firsttime, 0);
 #else
-    pdlua_gfx_repaint_do(o, firsttime, 0);
+    plugdata_graphics->repaint(o, 0);
 #endif
 }
 
@@ -225,7 +221,7 @@ static int pdlua_gfx_queue_repaint(lua_State *L) {
 #ifndef PLUGDATA
     pdlua_queue_repaint(o, 0, layer);
 #else
-    pdlua_gfx_repaint_do(o, 0, layer);
+    plugdata_graphics->repaint(o, layer);
 #endif
     return 0;
 }
@@ -247,6 +243,7 @@ static void pdlua_gfx_mouse_event(t_pdlua *o, int x, int y, int type) {
     lua_pop(__L(), 1); /* pop the global "pd" */
 }
 
+#ifndef PLUGDATA
 // Pass mouse events to lua script (but easier to understand)
 static void pdlua_gfx_mouse_down(t_pdlua *o, int x, int y) {
     pdlua_gfx_mouse_event(o, x, y, 0);
@@ -271,6 +268,7 @@ static void pdlua_gfx_mouse_enter(t_pdlua *x, int xpos, int ypos) {
 static void pdlua_gfx_mouse_exit(t_pdlua *x, int xpos, int ypos) {
     pdlua_gfx_mouse_event(x, xpos, ypos, 5);
 }
+#endif
 
 // Represents a path object, created with path.new(x, y)
 // for pd-vanilla, this contains all the points that the path contains. bezier curves are flattened out to points before being added
@@ -383,47 +381,6 @@ static int get_size(lua_State *L)
 
 #if PLUGDATA
 
-// we make this global because paths are disconnected from object, but still need to send messages to plugdata
-// it really doesn't matter since all these function callbacks point to the same function anyway
-static PERTHREAD void(*plugdata_draw_callback)(void*, int, t_symbol*, int, t_atom*) = NULL;
-
-// Wrapper around draw callback to plugdata
-static inline void plugdata_draw(t_pdlua *obj, int layer, t_symbol *sym, int argc, t_atom *argv)
-{
-    if(plugdata_draw_callback) {
-        plugdata_draw_callback(obj, layer, sym, argc, argv);
-    }
-}
-
-static inline void plugdata_draw_args(lua_State *L, const char *sym, const char *fmt, ...)
-{
-    t_pdlua_gfx *gfx = pop_graphics_context(L);
-    t_atom atoms[16];
-    int argc = strlen(fmt);
-
-    va_list defaults;
-    va_start(defaults, fmt);
-
-    for (int i = 0; i < argc; i++)
-    {
-        int lua_idx = i + 1;
-        switch (fmt[i])
-        {
-            case 'f': SETFLOAT (&atoms[i], (t_float)luaL_checknumber(L, lua_idx)); break;
-            case 's': SETSYMBOL(&atoms[i], gensym(luaL_checkstring(L, lua_idx))); break;
-            case 'F': SETFLOAT (&atoms[i], (t_float)luaL_optnumber(L, lua_idx, va_arg(defaults, double))); break;
-            case 'S': SETSYMBOL(&atoms[i], gensym(luaL_optstring(L, lua_idx, va_arg(defaults, const char*)))); break;
-            default:  break;
-        }
-    }
-
-    va_end(defaults);
-
-    if (plugdata_draw_callback) {
-        plugdata_draw_callback(gfx->object, gfx->current_layer, gensym(sym), argc, atoms);
-    }
-}
-
 static void pdlua_gfx_clear(t_pdlua *obj, int layer, int removed) {
 }
 
@@ -441,10 +398,7 @@ static int set_size(lua_State *L)
     t_pdlua *obj = (t_pdlua*)lua_touserdata(L, 1);
     obj->gfx.width = luaL_checknumber(L, 2);
     obj->gfx.height = luaL_checknumber(L, 3);
-    t_atom args[2];
-    SETFLOAT(args, obj->gfx.width); // w
-    SETFLOAT(args + 1, obj->gfx.height); // h
-    plugdata_draw(obj, -1, gensym("lua_resized"), 2, args);
+    plugdata_graphics->resized(obj);
     return 0;
 }
 
@@ -454,148 +408,124 @@ static int start_paint(lua_State *L) {
         return 1;
     }
     t_pdlua *obj = (t_pdlua*)lua_touserdata(L, 1);
-    int layer = luaL_checknumber(L, 2);
-
     t_pdlua_gfx **ud = (t_pdlua_gfx**)lua_newuserdata(L, sizeof(t_pdlua_gfx*));
     *ud = &obj->gfx;
     luaL_setmetatable(L, "GraphicsContext");
 
-    plugdata_draw_callback = obj->gfx.plugdata_draw_callback;
-    obj->gfx.current_layer = layer;
     obj->gfx.object = obj;
-    plugdata_draw(obj, obj->gfx.current_layer, gensym("lua_start_paint"), 0, NULL);
     return 1;
 }
 
 static int end_paint(lua_State *L) {
-    t_pdlua_gfx *gfx = pop_graphics_context(L);
-    t_pdlua *obj = gfx->object;
-    plugdata_draw(obj, gfx->current_layer, gensym("lua_end_paint"), 0, NULL);
-    gfx->current_layer = -1;
+    pop_graphics_context(L)->is_complete = 1;
     return 0;
 }
 
 static int set_color(lua_State *L) {
-    unpack_color(L, 2);
-    plugdata_draw_args(L, "lua_set_color", "fffF", 1.0);
+    pop_graphics_context(L);
+    unpack_color(L, 1);
+    plugdata_graphics->set_color(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_optnumber(L, 4, 1.0));
     return 0;
 }
 
 static int fill_ellipse(lua_State *L) {
-    plugdata_draw_args(L, "lua_fill_ellipse", "ffff");
+    pop_graphics_context(L);
+    plugdata_graphics->fill_ellipse(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4));
     return 0;
 }
 
 static int stroke_ellipse(lua_State *L) {
-    plugdata_draw_args(L, "lua_stroke_ellipse", "ffffF", 1.0);
+    pop_graphics_context(L);
+    plugdata_graphics->stroke_ellipse(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_optnumber(L, 5, 1.0));
     return 0;
 }
 
 static int fill_all(lua_State *L) {
-    plugdata_draw_args(L, "lua_fill_all", "");
+    pop_graphics_context(L);
+    plugdata_graphics->fill_all();
     return 0;
 }
 
 static int fill_rect(lua_State *L) {
-    plugdata_draw_args(L, "lua_fill_rect", "ffff");
+    pop_graphics_context(L);
+    plugdata_graphics->fill_rect(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4));
     return 0;
 }
 
 static int stroke_rect(lua_State *L) {
-    plugdata_draw_args(L, "lua_stroke_rect", "ffffF", 1.0f);
+    pop_graphics_context(L);
+    plugdata_graphics->stroke_rect(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_optnumber(L, 5, 1.0));
     return 0;
 }
 
 static int fill_rounded_rect(lua_State *L) {
-    plugdata_draw_args(L, "lua_fill_rounded_rect", "fffff");
+    pop_graphics_context(L);
+    plugdata_graphics->fill_rounded_rect(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_checknumber(L, 5));
     return 0;
 }
 
 static int stroke_rounded_rect(lua_State *L) {
-    plugdata_draw_args(L, "lua_stroke_rounded_rect", "fffffF", 1.0f);
+    pop_graphics_context(L);
+    plugdata_graphics->stroke_rounded_rect(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_checknumber(L, 5), luaL_optnumber(L, 6, 1.0));
     return 0;
 }
 
 static int draw_line(lua_State *L) {
-    plugdata_draw_args(L, "lua_draw_line", "ffffF", 1.0f);
+    pop_graphics_context(L);
+    plugdata_graphics->draw_line(luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_optnumber(L, 5, 1.0));
     return 0;
 }
 
 static int draw_text(lua_State *L) {
-    plugdata_draw_args(L, "lua_draw_text", "sfffFF", 12.f, 0.0f);
+    pop_graphics_context(L);
+    plugdata_graphics->draw_text(luaL_checkstring(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4), luaL_optnumber(L, 5, 12.0), luaL_optnumber(L, 6, 0.0));
     return 0;
 }
 
 static int draw_svg(lua_State *L) {
-    plugdata_draw_args(L, "lua_draw_svg", "sff");
+    pop_graphics_context(L);
+    plugdata_graphics->draw_svg(luaL_checkstring(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3));
     return 0;
 }
 
 static int draw_image(lua_State *L) {
-    plugdata_draw_args(L, "lua_draw_image", "sff");
+    pop_graphics_context(L);
+    plugdata_graphics->draw_image(luaL_checkstring(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3));
     return 0;
 }
 
 static int stroke_path(lua_State *L) {
-    t_pdlua_gfx *gfx = pop_graphics_context(L);
-    t_pdlua *obj = gfx->object;
-
-    t_canvas *cnv = glist_getcanvas(obj->canvas);
-
+    t_pdlua *obj = pop_graphics_context(L)->object;
     t_path_state *path = (t_path_state*)luaL_checkudata(L, 1, "Path");
-    t_float stroke_width = luaL_optnumber(L, 2, 1.0f) * glist_getzoom(cnv); // optional, default to 1.0
+    float stroke_width = luaL_optnumber(L, 2, 1.0f) * glist_getzoom(glist_getcanvas(obj->canvas)); // optional, default to 1.0
 
-    int coordinates_size = (2 * path->num_path_segments + 2) * sizeof(t_atom);
-    t_atom* coordinates = getbytes(coordinates_size);
-    SETFLOAT(coordinates, stroke_width);
-
-    for (int i = 0; i < path->num_path_segments; i++) {
-        t_float x = path->path_segments[i * 2], y = path->path_segments[i * 2 + 1];
-        SETFLOAT(coordinates + (i * 2) + 1, x);
-        SETFLOAT(coordinates + (i * 2) + 2, y);
-    }
-
-    plugdata_draw(gfx->object, gfx->current_layer, gensym("lua_stroke_path"), path->num_path_segments * 2 + 1, coordinates);
-    freebytes(coordinates, coordinates_size);
-
+    plugdata_graphics->stroke_path(NULL, path->path_segments, path->num_path_segments, stroke_width);
     return 0;
 }
 
 static int fill_path(lua_State *L) {
-    t_pdlua_gfx *gfx = pop_graphics_context(L);
-    t_pdlua *obj = gfx->object;
-
-    t_canvas *cnv = glist_getcanvas(obj->canvas);
-
+    pop_graphics_context(L);
     t_path_state *path = (t_path_state*)luaL_checkudata(L, 1, "Path");
 
-    int coordinates_size = (2 * path->num_path_segments + 2) * sizeof(t_atom);
-    t_atom* coordinates = getbytes(coordinates_size);
-
-    for (int i = 0; i < path->num_path_segments; i++) {
-        t_float x = path->path_segments[i * 2], y = path->path_segments[i * 2 + 1];
-        SETFLOAT(coordinates + (i * 2), x);
-        SETFLOAT(coordinates + (i * 2) + 1, y);
-    }
-
-    plugdata_draw(gfx->object, gfx->current_layer, gensym("lua_fill_path"), path->num_path_segments * 2, coordinates);
-    freebytes(coordinates, coordinates_size);
-
+    plugdata_graphics->fill_path(NULL, path->path_segments, path->num_path_segments);
     return 0;
 }
 
 static int translate(lua_State *L) {
-    plugdata_draw_args(L, "lua_translate", "ff");
+    pop_graphics_context(L);
+    plugdata_graphics->translate(luaL_checknumber(L, 1), luaL_checknumber(L, 2));
     return 0;
 }
 
 static int scale(lua_State *L) {
-    plugdata_draw_args(L, "lua_scale", "ff");
+    pop_graphics_context(L);
+    plugdata_graphics->scale(luaL_checknumber(L, 1), luaL_checknumber(L, 2));
     return 0;
 }
 
 static int reset_transform(lua_State *L) {
-    plugdata_draw_args(L, "lua_reset_transform", "");
+    pop_graphics_context(L);
+    plugdata_graphics->reset_transform();
     return 0;
 }
 

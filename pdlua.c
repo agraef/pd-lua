@@ -364,7 +364,7 @@ static int pdlua_loader_legacy (t_canvas *canvas, char *name, char *path);
 __declspec(dllexport)
 #endif
 #ifdef PLUGDATA
-void pdlua_setup(const char *datadir, char *versbuf, int versbuf_length, void (*text_bounds)(int, const char *, float *, float *));
+void pdlua_setup(const char *datadir, char *versbuf, int versbuf_length, const t_plugdata_graphics *graphics);
 #else
 void pdlua_setup (void);
 #endif
@@ -1108,12 +1108,33 @@ static void pdlua_select(t_gobj *z, t_glist *glist, int state)
     }
 }
 #else
-// plugdata reports its own selection, Pd's selection list only holds objects during edits
-static void pdlua_select(void *z, int state)
+/* plugdata's "__event__" method */
+static int pdlua_event(t_pdlua *o, const t_plugdata_event *event)
 {
-    t_pdlua *x = (t_pdlua *)z;
-    x->gfx.is_selected = state;
-    pdlua_selectdispatch(x);
+    switch (event->type)
+    {
+        case PLUGDATA_MOUSE_DOWN:
+        case PLUGDATA_MOUSE_UP:
+        case PLUGDATA_MOUSE_MOVE:
+        case PLUGDATA_MOUSE_DRAG:
+        case PLUGDATA_MOUSE_ENTER:
+        case PLUGDATA_MOUSE_EXIT:
+            pdlua_gfx_mouse_event(o, event->x, event->y, event->type);
+            break;
+        // plugdata reports its own selection, Pd's selection list only holds objects during edits
+        case PLUGDATA_SELECT:
+        case PLUGDATA_DESELECT:
+            o->gfx.is_selected = event->type == PLUGDATA_SELECT;
+            pdlua_selectdispatch(o);
+            break;
+        case PLUGDATA_RESIZE:
+            o->gfx.width = event->x;
+            o->gfx.height = event->y;
+            break;
+        default:
+            break;
+    }
+    return 0;
 }
 #endif
 
@@ -1659,11 +1680,18 @@ static int pdlua_class_new(lua_State *L)
         /* a class with a "menu-open" method will have the "Open" item highlighted in the right-click menu */
         class_addmethod(c, (t_method)pdlua_menu_open, gensym("menu-open"), A_NULL);/* (mrpeach 20111025) */
         class_addmethod(c, (t_method)pdlua_dsp, gensym("dsp"), A_CANT, 0); /* timschoen 20240226 */
+#ifdef PLUGDATA
+        class_addmethod(c, (t_method)pdlua_event, gensym("__event__"), A_CANT, 0);
+#endif
     }
 
     if (c_gfx) {
         class_addmethod(c_gfx, (t_method)pdlua_menu_open, gensym("menu-open"), A_NULL);
         class_addmethod(c_gfx, (t_method)pdlua_dsp, gensym("dsp"), A_CANT, 0);
+#ifdef PLUGDATA
+        class_addmethod(c_gfx, (t_method)pdlua_gfx_paint, gensym("__paint__"), A_CANT, 0);
+        class_addmethod(c_gfx, (t_method)pdlua_event, gensym("__event__"), A_CANT, 0);
+#endif
 
         // Set custom widgetbehaviour for GUIs
         pdlua_widgetbehavior.w_getrectfn  = pdlua_getrect;
@@ -1733,18 +1761,6 @@ static int pdlua_object_new(lua_State *L)
 
                 o->gfx.width = 80;
                 o->gfx.height = 80;
-#ifdef PLUGDATA
-                // NULL until plugdata overrides them with something useful
-                o->gfx.plugdata_draw_callback = NULL;
-                o->gfx.pdlua_gfx_repaint = pdlua_gfx_repaint;
-                o->gfx.pdlua_gfx_select = pdlua_select;
-                o->gfx.pdlua_gfx_mouse_down = pdlua_gfx_mouse_down;
-                o->gfx.pdlua_gfx_mouse_up = pdlua_gfx_mouse_up;
-                o->gfx.pdlua_gfx_mouse_drag = pdlua_gfx_mouse_drag;
-                o->gfx.pdlua_gfx_mouse_move = pdlua_gfx_mouse_move;
-                o->gfx.pdlua_gfx_mouse_enter = pdlua_gfx_mouse_enter;
-                o->gfx.pdlua_gfx_mouse_exit = pdlua_gfx_mouse_exit;
-#endif
 
                 lua_pushlightuserdata(L, o);
                 PDLUA_DEBUG("pdlua_object_new: success end. stack top is %d", lua_gettop(L));
@@ -3546,7 +3562,7 @@ void pdlua_instance_setup()
 __declspec(dllexport)
 #endif
 #ifdef PLUGDATA
-void pdlua_setup(const char *datadir, char *versbuf, int versbuf_length, void (*text_bounds)(int, const char *, float *, float *))
+void pdlua_setup(const char *datadir, char *versbuf, int versbuf_length, const t_plugdata_graphics *graphics)
 #else
 void pdlua_setup(void)
 #endif
@@ -3611,7 +3627,7 @@ void pdlua_setup(void)
 #ifdef PLUGDATA
     extern int canvas_getswitchedon(t_canvas *);
     canvas_sr_fn = canvas_getsr;
-    plugdata_text_bounds = text_bounds;
+    plugdata_graphics = graphics;
     canvas_length_fn = canvas_getsignallength;
     canvas_switch_fn = canvas_getswitchedon;
     g_signal_setmultiout = &signal_setmultiout;
@@ -3710,8 +3726,8 @@ void pdlua_setup(void)
 
 #ifndef LUA_USE_JIT
 #ifdef PLUGDATA
-    void pdluajit_setup(const char *datadir, char *versbuf, int versbuf_length, void (*text_bounds)(int, const char *, float *, float *));
-    pdluajit_setup(datadir, versbuf + strlen(versbuf), versbuf_length - strlen(versbuf), text_bounds);
+    void pdluajit_setup(const char *datadir, char *versbuf, int versbuf_length, const t_plugdata_graphics *graphics);
+    pdluajit_setup(datadir, versbuf + strlen(versbuf), versbuf_length - strlen(versbuf), graphics);
 #else
     void pdluajit_setup();
     pdluajit_setup();
